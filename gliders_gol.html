@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Conway’s Game of Life</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0c1314; color: #e3f4ed; font: 1rem system-ui, sans-serif; }
+    main { width: min(100%, 75rem); margin: auto; padding: clamp(0.75rem, 3vw, 2rem); }
+    canvas { display: block; width: 100%; height: auto; image-rendering: pixelated;
+      outline: 1px solid #314643; }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
+    button { min-height: 2.75rem; padding: 0.5rem 1rem; border: 1px solid #55736c;
+      border-radius: 0.4rem; background: #192b28; color: inherit; font: inherit; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #9affc4; outline-offset: 3px; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    output { color: #afc8c0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+<main>
+  <canvas id="board" role="img" aria-label="Conway’s Game of Life board"></canvas>
+  <div class="controls">
+    <button id="play" type="button">Start Life</button>
+    <button id="reset" type="button">Reset</button>
+    <output id="generation" aria-live="off">Generation 0</output>
+  </div>
+</main>
+<script>
+"use strict";
+
+// Each font pixel is the location of one eventual 2 × 2 still life.
+const glyphs = {
+  A: [".#.", "#.#", "###", "#.#", "#.#"],
+  B: ["##.", "#.#", "##.", "#.#", "##."],
+  C: [".##", "#..", "#..", "#..", ".##"],
+  D: ["##.", "#.#", "#.#", "#.#", "##."],
+  E: ["###", "#..", "##.", "#..", "###"],
+  H: ["#.#", "#.#", "###", "#.#", "#.#"],
+  I: ["###", ".#.", ".#.", ".#.", "###"],
+  L: ["#..", "#..", "#..", "#..", "###"],
+  M: ["#...#", "##.##", "#.#.#", "#...#", "#...#"],
+  N: ["#..#", "##.#", "#.##", "#..#", "#..#"],
+  P: ["##.", "#.#", "##.", "#..", "#.."],
+  R: ["##.", "#.#", "##.", "#.#", "#.#"],
+  S: [".##", "#..", ".#.", "..#", "##."],
+  T: ["###", ".#.", ".#.", ".#.", ".#."],
+  U: ["#.#", "#.#", "#.#", "#.#", "###"],
+  Y: ["#.#", "#.#", ".#.", ".#.", ".#."],
+  " ": ["..", "..", "..", "..", ".."]
+};
+const message = ["HAPPY BIRTHDAY", "UNCLE SALMAN"];
+const lines = message.map(line =>
+  Array.from({length: 5}, (_, row) => Array.from(line, letter => glyphs[letter][row]).join("."))
+);
+
+// All seeds have seven cells. A one-cell border on each side of a tile
+// separates its 4 × 4 pattern from neighboring patterns by two dead cells.
+const blockSeeds = [0xb780, 0x3325, 0x01ed, 0x087b, 0xde10, 0xcc4a, 0xa4cc,
+                    0xdf00, 0x00fb, 0xbf00, 0xc4cc, 0x00fd];
+const decoySeeds = [0x9859, 0xa86a, 0x9c54, 0xc70a, 0x45c9, 0x93a2, 0x690b, 0xd20b,
+                    0x607c, 0x0b2d, 0xa91a, 0x5615, 0x60e3, 0x5165, 0x690d, 0xa07c,
+                    0x1ba2, 0xc07a, 0x2a39, 0xc706, 0x23a9, 0xd2b0, 0x3e06, 0x4c59];
+const pitch = 6;
+const columns = Math.max(...lines.map(line => line[0].length)) + 4;
+const rows = 16;
+const width = columns * pitch;
+const height = rows * pitch;
+const revealRows = [2, 9];
+
+function makeInitialBoard() {
+  const board = new Uint8Array(width * height);
+  const targets = lines.map((line, index) => ({
+    bitmap: line,
+    x: Math.floor((columns - line[0].length) / 2),
+    y: revealRows[index]
+  }));
+  let randomState = 731;
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const makesBlock = targets.some(({bitmap, x, y}) => bitmap[row - y]?.[column - x] === "#");
+      const pool = makesBlock ? blockSeeds : decoySeeds;
+      randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
+      const seed = pool[Math.floor(randomState / 4294967296 * pool.length)];
+      for (let bit = 0; bit < 16; bit++) {
+        const x = column * pitch + 1 + bit % 4;
+        const y = row * pitch + 1 + Math.floor(bit / 4);
+        board[y * width + x] = (seed >>> bit) & 1;
+      }
+    }
+  }
+  return board;
+}
+
+function evolve(board) {
+  const next = new Uint8Array(board.length);
+  let changed = false;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      let neighbors = 0;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+          neighbors += board[ny * width + nx];
+        }
+      }
+      neighbors -= board[index];
+      next[index] = Number(neighbors === 3 || (neighbors === 2 && board[index] === 1));
+      changed ||= next[index] !== board[index];
+    }
+  }
+  return {next, changed};
+}
+
+const canvas = document.querySelector("#board");
+const context = canvas.getContext("2d");
+const play = document.querySelector("#play");
+const reset = document.querySelector("#reset");
+const counter = document.querySelector("#generation");
+canvas.width = width;
+canvas.height = height;
+
+let board = makeInitialBoard();
+let generation = 0;
+let timer = null;
+
+function draw() {
+  context.fillStyle = "#101d1c";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = "#a3ffd0";
+  for (let index = 0; index < board.length; index++) {
+    if (board[index]) context.fillRect(index % width, Math.floor(index / width), 1, 1);
+  }
+  counter.value = `Generation ${generation}`;
+}
+
+function pause(label) {
+  clearInterval(timer);
+  timer = null;
+  play.textContent = label;
+}
+
+function tick() {
+  const {next, changed} = evolve(board);
+  if (!changed) {
+    pause("Stable");
+    play.disabled = true;
+    canvas.setAttribute("aria-label", message.join(", "));
+    return;
+  }
+  board = next;
+  generation++;
+  draw();
+}
+
+play.addEventListener("click", () => {
+  if (timer !== null) {
+    pause("Resume");
+    return;
+  }
+  play.textContent = "Pause";
+  timer = setInterval(tick, 550);
+});
+
+reset.addEventListener("click", () => {
+  pause("Start Life");
+  play.disabled = false;
+  board = makeInitialBoard();
+  generation = 0;
+  canvas.setAttribute("aria-label", "Conway’s Game of Life board");
+  draw();
+});
+
+draw();
+</script>
+</body>
+</html>
